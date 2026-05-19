@@ -5,11 +5,12 @@ use axum::Json;
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::auth::SessionUser;
 use crate::db;
 use crate::error::ApiError;
 use crate::logic::{
-    compute_stats, merge_puzzles, normalize_video_used, parse_time_to_seconds, passes_filters,
-    resolve_import_csv_url, unique_constraints,
+    compute_stats, format_seconds, merge_puzzles, normalize_video_used, parse_time_to_seconds,
+    passes_filters, resolve_import_csv_url, unique_constraints,
 };
 use crate::models::{CatalogEntry, FiltersBody, ImportBody, ProgressBody};
 use crate::sync::{download_import_csv_text, sync_from_sheet};
@@ -19,6 +20,8 @@ use crate::AppState;
 pub struct StateQuery {
     pub include: Option<String>,
     pub exclude: Option<String>,
+    #[serde(rename = "compareUserId")]
+    pub compare_user_id: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -35,14 +38,24 @@ pub async fn api_health(State(st): State<AppState>) -> Json<serde_json::Value> {
         "lastSyncAt": meta.last_sync_at,
         "lastSyncError": meta.last_sync_error,
         "sheetSyncIntervalMs": st.sheet_sync_interval_ms,
+        "authRequired": true,
     }))
+}
+
+fn user_json(u: &db::UserRecord) -> serde_json::Value {
+    json!({
+        "id": u.id,
+        "displayName": u.display_name,
+        "email": u.email,
+    })
 }
 
 pub async fn api_state(
     State(st): State<AppState>,
+    user: SessionUser,
     Query(q): Query<StateQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let (mut include, mut exclude) = db::load_filter_settings(&st.pool).await?;
+    let (mut include, mut exclude) = db::load_filter_settings(&st.pool, user.user_id).await?;
     let mut should_persist = false;
     if let Some(v) = q.include {
         include = v;
@@ -53,9 +66,24 @@ pub async fn api_state(
         should_persist = true;
     }
     if should_persist {
-        db::save_filter_settings(&st.pool, &include, &exclude).await?;
+        db::save_filter_settings(&st.pool, user.user_id, &include, &exclude).await?;
     }
-    let progress = db::load_progress_map(&st.pool).await?;
+
+    let progress = db::load_progress_map(&st.pool, user.user_id).await?;
+    let compare_progress = if let Some(cid) = q.compare_user_id {
+        if cid == user.user_id {
+            return Err(ApiError::BadRequest(
+                "Cannot compare with yourself".into(),
+            ));
+        }
+        if db::get_user(&st.pool, cid).await?.is_none() {
+            return Err(ApiError::BadRequest("Unknown compare user".into()));
+        }
+        Some(db::load_progress_map(&st.pool, cid).await?)
+    } else {
+        None
+    };
+
     let cache = st.cache.read().await.clone();
     let merged = merge_puzzles(&cache, &progress);
     let filtered: Vec<_> = merged
@@ -69,13 +97,54 @@ pub async fn api_state(
         .cloned();
     let stats_all = compute_stats(&merged);
     let stats_filtered = compute_stats(&filtered);
-    let catalog: Vec<CatalogEntry> = merged
+
+    let compare_map = compare_progress.as_ref();
+    let catalog: Vec<serde_json::Value> = merged
         .iter()
-        .map(|p| CatalogEntry {
-            merged: p.clone(),
-            matches_filter: passes_filters(&p.base.constraints, &include, &exclude),
+        .map(|p| {
+            let entry = CatalogEntry {
+                merged: p.clone(),
+                matches_filter: passes_filters(&p.base.constraints, &include, &exclude),
+            };
+            let mut v = serde_json::to_value(&entry).unwrap_or(json!({}));
+            if let Some(cmp) = compare_map {
+                if let Some(row) = cmp.get(&p.base.number) {
+                    if let Some(sec) = row.time_seconds {
+                        if let Some(obj) = v.as_object_mut() {
+                            obj.insert("compareTimeSeconds".into(), json!(sec));
+                            obj.insert(
+                                "compareTimeFormatted".into(),
+                                json!(format_seconds(sec)),
+                            );
+                        }
+                    }
+                }
+            }
+            v
         })
         .collect();
+
+    let puzzles: Vec<serde_json::Value> = catalog
+        .iter()
+        .filter(|e| {
+            e.get("matchesFilter")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true)
+        })
+        .cloned()
+        .collect();
+
+    let all_users = db::list_users(&st.pool).await?;
+    let users: Vec<_> = all_users
+        .iter()
+        .filter(|u| u.id != user.user_id)
+        .map(user_json)
+        .collect();
+
+    let me = db::get_user(&st.pool, user.user_id)
+        .await?
+        .ok_or_else(|| ApiError::Unauthorized("User not found".into()))?;
+
     let meta = st.meta.read().await;
     Ok(Json(json!({
         "lastSyncAt": meta.last_sync_at,
@@ -88,13 +157,19 @@ pub async fn api_state(
         "next": next,
         "include": include,
         "exclude": exclude,
-        "puzzles": filtered,
+        "puzzles": puzzles,
         "catalog": catalog,
+        "users": users,
+        "auth": {
+            "user": user_json(&me),
+            "required": true,
+        },
     })))
 }
 
 pub async fn api_progress_put(
     State(st): State<AppState>,
+    user: SessionUser,
     Path(path): Path<ProgressPath>,
     Json(body): Json<ProgressBody>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -102,7 +177,7 @@ pub async fn api_progress_put(
     if puzzle_number <= 0 {
         return Err(ApiError::BadRequest("Invalid puzzle number".into()));
     }
-    let existing = db::get_progress_row(&st.pool, puzzle_number).await?;
+    let existing = db::get_progress_row(&st.pool, user.user_id, puzzle_number).await?;
     let mut solved = existing.as_ref().map(|e| e.solved).unwrap_or(false);
     let mut skipped = existing.as_ref().map(|e| e.skipped).unwrap_or(false);
     let mut video_used = existing.as_ref().and_then(|e| e.video_used.clone());
@@ -155,9 +230,7 @@ pub async fn api_progress_put(
                 }
                 time_seconds = Some(n);
             } else if let Some(s) = ts.as_str() {
-                if s.is_empty() {
-                    // leave unchanged
-                } else {
+                if !s.is_empty() {
                     let n: i64 = s.parse().map_err(|_| {
                         ApiError::BadRequest("Invalid timeSeconds".into())
                     })?;
@@ -182,6 +255,7 @@ pub async fn api_progress_put(
 
     db::upsert_progress(
         &st.pool,
+        user.user_id,
         puzzle_number,
         solved,
         skipped,
@@ -195,11 +269,12 @@ pub async fn api_progress_put(
 
 pub async fn api_filters_put(
     State(st): State<AppState>,
+    user: SessionUser,
     Json(body): Json<FiltersBody>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let include = body.include.unwrap_or_default();
     let exclude = body.exclude.unwrap_or_default();
-    db::save_filter_settings(&st.pool, &include, &exclude).await?;
+    db::save_filter_settings(&st.pool, user.user_id, &include, &exclude).await?;
     Ok(Json(json!({
         "ok": true,
         "include": include,
@@ -207,7 +282,10 @@ pub async fn api_filters_put(
     })))
 }
 
-pub async fn api_refresh(State(st): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
+pub async fn api_refresh(
+    State(st): State<AppState>,
+    _user: SessionUser,
+) -> Result<Json<serde_json::Value>, ApiError> {
     match sync_from_sheet(&st.client, &st.export_url).await {
         Ok(puzzles) => {
             let mut cache = st.cache.write().await;
@@ -233,6 +311,7 @@ pub async fn api_refresh(State(st): State<AppState>) -> Result<Json<serde_json::
 
 pub async fn api_import(
     State(st): State<AppState>,
+    user: SessionUser,
     Json(body): Json<ImportBody>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let url = body.url.trim();
@@ -264,7 +343,9 @@ pub async fn api_import(
         return Err(ApiError::BadRequest("No data rows found in CSV".into()));
     }
 
-    let imported = db::import_progress_from_csv_records(&st.pool, &records, replace_all).await?;
+    let imported =
+        db::import_progress_from_csv_records(&st.pool, user.user_id, &records, replace_all)
+            .await?;
     Ok(Json(json!({
         "ok": true,
         "importedCount": imported,

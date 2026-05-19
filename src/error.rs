@@ -5,6 +5,8 @@ use axum::Json;
 #[derive(Debug, thiserror::Error)]
 pub enum ApiError {
     #[error("{0}")]
+    Unauthorized(String),
+    #[error("{0}")]
     BadRequest(String),
     #[error("{0}")]
     BadGateway(String),
@@ -20,6 +22,7 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let log = self.to_string();
         let (status, msg) = match self {
+            ApiError::Unauthorized(m) => (StatusCode::UNAUTHORIZED, m),
             ApiError::BadRequest(m) => (StatusCode::BAD_REQUEST, m),
             ApiError::BadGateway(m) => (StatusCode::BAD_GATEWAY, m),
             ApiError::GatewayTimeout(m) => (StatusCode::GATEWAY_TIMEOUT, m),

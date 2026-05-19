@@ -1,0 +1,3 @@
+# Load OIDC settings from .env:  cargo run-env
+[alias]
+run-env = "run -- --env-file .env"

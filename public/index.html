@@ -10,6 +10,9 @@
     <header class="top">
       <h1>Sudoku Adventure</h1>
       <div class="top-actions">
+        <span id="auth-user" class="auth-user muted" hidden></span>
+        <a id="btn-login" class="btn ghost" href="/api/auth/login" hidden>Sign in</a>
+        <button type="button" id="btn-logout" class="btn ghost" hidden>Sign out</button>
         <button type="button" id="btn-refresh" class="btn ghost">Refresh</button>
         <span id="sync-status" class="muted"></span>
       </div>
@@ -162,13 +165,19 @@
               <option value="status">Status (queue → skip → solved)</option>
             </select>
           </div>
-          <div class="browse-field">
+          <div class="browse-field" id="browse-status-wrap">
             <label class="browse-show-label" for="browse-status">Status</label>
             <select id="browse-status" class="browse-mode-select" aria-label="Browse status filter">
               <option value="all">All</option>
               <option value="queue">In queue</option>
               <option value="solved">Solved</option>
               <option value="skipped">Skipped</option>
+            </select>
+          </div>
+          <div class="browse-field" id="browse-compare-wrap">
+            <label class="browse-show-label" for="browse-compare-user">Compare with</label>
+            <select id="browse-compare-user" class="browse-mode-select" aria-label="Compare times with another user">
+              <option value="">—</option>
             </select>
           </div>
           <div class="browse-field browse-field-grow">
@@ -197,8 +206,9 @@
                 <th>Constraints</th>
                 <th>Status</th>
                 <th>Time</th>
+                <th id="browse-th-compare" hidden>Their time</th>
                 <th>Video</th>
-                <th></th>
+                <th id="browse-th-focus"></th>
               </tr>
             </thead>
             <tbody id="browse-body"></tbody>
@@ -237,6 +247,6 @@
       </details>
     </main>
 
-    <script src="/app.js?v=5" type="module"></script>
+    <script src="/app.js?v=6" type="module"></script>
   </body>
 </html>
