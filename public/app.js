@@ -968,12 +968,17 @@ $("btn-active").addEventListener("click", async () => {
   }
 });
 
-$("btn-clear-time").addEventListener("click", async () => {
+$("btn-reset").addEventListener("click", async () => {
   if (!currentNext) return;
   try {
-    await putProgress(currentNext.number, { clearTime: true });
+    await putProgress(currentNext.number, {
+      clearStatus: true,
+      clearTime: true,
+      videoUsed: null,
+    });
     setTimeInputs(null);
-    setMsg("Time cleared.");
+    syncVideoRadios(null);
+    setMsg("Reset.");
     await refreshAll();
   } catch (e) {
     setMsg(String(e.message || e), true);
