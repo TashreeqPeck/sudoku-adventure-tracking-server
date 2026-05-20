@@ -954,17 +954,6 @@ $("btn-skip").addEventListener("click", async () => {
   }
 });
 
-$("btn-active").addEventListener("click", async () => {
-  if (!currentNext) return;
-  try {
-    await putProgress(currentNext.number, { active: true });
-    setMsg("Back in queue (not solved, not skipped).");
-    await refreshAll();
-  } catch (e) {
-    setMsg(String(e.message || e), true);
-  }
-});
-
 $("btn-reset").addEventListener("click", async () => {
   if (!currentNext) return;
   try {
