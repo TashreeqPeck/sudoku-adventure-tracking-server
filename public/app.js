@@ -724,20 +724,23 @@ function renderBrowse() {
       tr.className = "row-outside-filter";
       tr.title = "Does not match current include / exclude filters";
     }
+    const compareLabel = comparing
+      ? `${compareUserDisplayName()}'s time`
+      : "Their time";
     const compareCell = comparing
-      ? `<td class="num">${escapeHtml(p.compareTimeFormatted || "")}</td>`
+      ? `<td class="num" data-label="${escapeHtml(compareLabel)}">${escapeHtml(p.compareTimeFormatted || "")}</td>`
       : "";
     const focusCell = comparing
       ? ""
-      : `<td><button type="button" class="btn ghost btn-focus" data-n="${p.number}">Focus</button></td>`;
+      : `<td class="browse-action-cell"><button type="button" class="btn ghost btn-focus" data-n="${p.number}">Focus</button></td>`;
     tr.innerHTML = `
-      <td class="num">${p.number}</td>
-      <td>${escapeHtml(p.title)}</td>
-      <td>${escapeHtml(p.constraints)}</td>
-      <td>${escapeHtml(puzzleStatusLabel(p))}</td>
-      <td class="num">${p.timeFormatted || ""}</td>
+      <td class="num" data-label="#">${p.number}</td>
+      <td data-label="Title">${escapeHtml(p.title)}</td>
+      <td data-label="Constraints">${escapeHtml(p.constraints)}</td>
+      <td data-label="Status">${escapeHtml(puzzleStatusLabel(p))}</td>
+      <td class="num" data-label="Time">${p.timeFormatted || ""}</td>
       ${compareCell}
-      <td>${escapeHtml(p.videoUsedLabel || "")}</td>
+      <td data-label="Video">${escapeHtml(p.videoUsedLabel || "")}</td>
       ${focusCell}
     `;
     tbody.appendChild(tr);
