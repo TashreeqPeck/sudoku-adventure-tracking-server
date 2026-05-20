@@ -57,6 +57,14 @@ body {
   font-weight: 600;
 }
 
+.auth-user {
+  margin-right: 0.25rem;
+  max-width: 12rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .top-actions {
   display: flex;
   align-items: center;

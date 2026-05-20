@@ -31,13 +31,24 @@ Open `http://localhost:3840` (or the port from `PORT`). Static files default to 
 ### Local development
 
 1. **Install Rust** (once): https://rustup.rs/ — then `rustup update` periodically.
-2. **Fast iteration** — use a **dev** build (compiles quicker than `--release`):
+2. **OIDC env file** — copy [`.env.example`](.env.example) to `.env`, fill in your IdP
+   settings, and register
+   `http://localhost:3840/api/auth/callback` (or `{PUBLIC_URL}/api/auth/callback`) at
+   your provider.
 
    ```bash
-   cargo run
+   cp .env.example .env
+   # edit .env, then either:
+   cargo run -- --env-file .env
+   # or use the cargo alias (same thing):
+   cargo run-env
    ```
 
-   Use `cargo run --release` when you care about performance or to match production.
+   If you omit `--env-file`, the server still loads `.env` from the project root when
+   that file exists.
+
+   Use `cargo run --release -- --env-file .env` when you care about performance or to
+   match production.
 
 3. **Auto-restart on save** (optional): `cargo install cargo-watch`, then from the repo root:
 
@@ -81,6 +92,32 @@ There is **no `cargo test` suite** in this repo yet; testing is mainly manual th
 | `SHEET_ID` | Built-in Sudoku Adventure sheet id | Spreadsheet id from `/d/<id>/` |
 | `SHEET_GID` | `0` | Tab `gid` for CSV export |
 | `SHEET_SYNC_INTERVAL_MS` | `86400000` (24h) | Auto-sync interval in ms (floor **60s**). Alias: `SYNC_INTERVAL_MS` |
+
+### Authentication (OIDC)
+
+Login is always required. For local development, put settings in `.env` and run with
+`cargo run -- --env-file .env` or `cargo run-env` (see [Local development](#local-development)).
+
+| Variable | Required | Purpose |
+|----------|----------|---------|
+| `OIDC_ISSUER_URL` | yes | Issuer URL (`.well-known/openid-configuration`). Keycloak: `…/realms/your-realm` (no trailing slash) |
+| `OIDC_CLIENT_ID` | yes | OAuth client id |
+| `OIDC_CLIENT_SECRET` | yes | OAuth client secret |
+| `PUBLIC_URL` | recommended | Public site origin (e.g. `https://tracker.example.com`). Defaults to `http://localhost:3840` if unset |
+| `SESSION_SECRET` | no | Optional override for cookie signing; otherwise `{DATA_DIR}/session_secret` is auto-created |
+
+**Redirect URI to register at your IdP** (path is fixed in code):
+
+```text
+{PUBLIC_URL}/api/auth/callback
+```
+
+Examples:
+
+- Production: `https://your-domain.example/api/auth/callback`
+- Local dev: `http://localhost:3840/api/auth/callback`
+
+On the **first** OIDC login to an instance, all existing progress and global filter settings are assigned to that user. Later users start with empty progress.
 
 The sheet must be reachable as **CSV** (`…/export?format=csv&gid=…`). If Google returns 404, set the sheet to **Anyone with the link can view** (or equivalent) and use a tab URL with the correct `gid` when it is not the first sheet.
 
@@ -128,10 +165,17 @@ Defaults inside the image: `DATA_DIR=/data`, `STATIC_DIR=/public`, `PORT=3840`, 
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/api/health` | Liveness / puzzle cache size |
-| `GET` | `/api/state` | `next`, `puzzles`, `catalog`, `statsAll`, `statsFiltered`, filters, sync metadata. Query: `include`, `exclude` |
+| `GET` | `/api/auth/config` | Auth settings (`authRequired`, `redirectUri`, …) |
+| `GET` | `/api/auth/login` | Start OIDC login (redirect) |
+| `GET` | `/api/auth/callback` | OIDC callback (fixed path; do not call manually) |
+| `POST` | `/api/auth/logout` | Clear session cookie |
+| `GET` | `/api/auth/me` | Current user (401 if not signed in) |
+| `GET` | `/api/state` | `next`, `puzzles`, `catalog`, `statsAll`, `statsFiltered`, filters, `users`, sync metadata. Query: `include`, `exclude`, `compareUserId` |
 | `PUT` | `/api/progress/{number}` | `solved`, `skipped`, `active`, `videoUsed`, `timeSeconds` / `time`, `clearTime`, … |
 | `POST` | `/api/refresh` | Re-download configured sheet CSV |
 | `POST` | `/api/import-from-url` | JSON `{ "url": "https://…", "replaceAll": false }` |
+
+Protected routes require a session cookie after OIDC login (except `/api/health` and `/api/auth/*`).
 
 The UI resolves `/api/...` relative to the page URL (works behind a path prefix).
 

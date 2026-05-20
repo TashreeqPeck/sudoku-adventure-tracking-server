@@ -7,6 +7,11 @@ services:
       DATA_DIR: /data
       PORT: "3840"
       SHEET_SYNC_INTERVAL_MS: "${SHEET_SYNC_INTERVAL_MS:-86400000}"
+      # OIDC (set in `.env` next to this file or in the shell environment):
+      OIDC_ISSUER_URL: "${OIDC_ISSUER_URL}"
+      OIDC_CLIENT_ID: "${OIDC_CLIENT_ID}"
+      OIDC_CLIENT_SECRET: "${OIDC_CLIENT_SECRET}"
+      PUBLIC_URL: "${PUBLIC_URL:-http://localhost:3840}"
       # Optional overrides (uncomment or set in a `.env` file next to this compose file):
       # SHEET_ID: "your_spreadsheet_id"
       # SHEET_GID: "0"

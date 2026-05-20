@@ -10,13 +10,18 @@ use tokio::sync::RwLock;
 use tower_http::services::ServeDir;
 use tower_http::trace::TraceLayer;
 
+mod auth;
+mod auth_handlers;
 mod csv_util;
 mod db;
+mod env_file;
 mod error;
 mod handlers;
 mod logic;
 mod models;
 mod sync;
+
+use auth::AuthConfig;
 
 #[derive(Clone, Default)]
 pub struct Meta {
@@ -32,6 +37,8 @@ pub struct AppState {
     pub sheet_sync_interval_ms: u64,
     pub cache: Arc<RwLock<Vec<models::Puzzle>>>,
     pub meta: Arc<RwLock<Meta>>,
+    pub auth: AuthConfig,
+    pub data_dir: PathBuf,
 }
 
 fn env_or(key: &str, default: &str) -> String {
@@ -55,6 +62,8 @@ async fn tick_sync(state: &AppState) {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    env_file::load_from_args()?;
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -81,6 +90,8 @@ async fn main() -> anyhow::Result<()> {
         .max(60_000);
 
     let pool = db::init_pool(&data_dir).await?;
+    let auth = AuthConfig::from_env(&data_dir).await?;
+
     let client = reqwest::Client::builder()
         .user_agent("sa-tracker/1.0")
         .build()?;
@@ -95,6 +106,8 @@ async fn main() -> anyhow::Result<()> {
         sheet_sync_interval_ms: sync_ms,
         cache: cache.clone(),
         meta: meta.clone(),
+        auth,
+        data_dir: data_dir.clone(),
     };
 
     match sync::sync_from_sheet(&client, &export_url).await {
@@ -121,8 +134,16 @@ async fn main() -> anyhow::Result<()> {
 
     let static_dir = PathBuf::from(env_or("STATIC_DIR", "public"));
 
+    let auth_routes = Router::new()
+        .route("/config", get(auth_handlers::api_auth_config))
+        .route("/login", get(auth_handlers::api_auth_login))
+        .route("/callback", get(auth_handlers::api_auth_callback))
+        .route("/logout", post(auth_handlers::api_auth_logout))
+        .route("/me", get(auth_handlers::api_auth_me));
+
     let api = Router::new()
         .route("/health", get(handlers::api_health))
+        .nest("/auth", auth_routes)
         .route("/state", get(handlers::api_state))
         .route("/filters", put(handlers::api_filters_put))
         .route("/progress/{number}", put(handlers::api_progress_put))

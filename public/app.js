@@ -19,8 +19,14 @@ const STORAGE_BROWSE_SORT = "sa-browse-sort";
 const STORAGE_BROWSE_STATUS = "sa-browse-status";
 const STORAGE_BROWSE_MATCH = "sa-browse-match-only";
 const STORAGE_BROWSE_SEARCH = "sa-browse-search";
+const STORAGE_BROWSE_COMPARE = "sa-browse-compare";
 
 const BROWSE_PAGE_SIZE = 50;
+
+const fetchOpts = { credentials: "same-origin" };
+
+let authConfig = { authRequired: true };
+let currentUser = null;
 
 const BROWSE_SORT_VALUES = new Set([
   "num-asc",
@@ -50,6 +56,8 @@ let browseStatusFilter = "all";
 let browseMatchOnly = false;
 /** @type {string} */
 let browseSearchRaw = "";
+/** @type {string} */
+let browseCompareUserId = "";
 
 function loadScopeFromStorage() {
   try {
@@ -118,11 +126,17 @@ function persistBrowseSearch() {
 
 function syncBrowseControlsFromState() {
   const sortEl = $("browse-sort");
+  const statusWrap = $("browse-status-wrap");
   const statusEl = $("browse-status");
+  const compareEl = $("browse-compare-user");
   const matchEl = $("browse-match-only");
   const searchEl = $("browse-search");
   if (sortEl) sortEl.value = browseSort;
   if (statusEl) statusEl.value = browseStatusFilter;
+  if (compareEl && document.activeElement !== compareEl) {
+    compareEl.value = browseCompareUserId;
+  }
+  if (statusWrap) statusWrap.hidden = isCompareMode();
   if (matchEl) matchEl.checked = browseMatchOnly;
   if (searchEl && document.activeElement !== searchEl) {
     searchEl.value = browseSearchRaw;
@@ -216,13 +230,23 @@ function sortBrowseList(list) {
   return out;
 }
 
+function isCompareMode() {
+  return browseCompareUserId !== "";
+}
+
+function browseRowPassesCompare(p) {
+  if (!isCompareMode()) return true;
+  return p.timeSeconds != null && p.compareTimeSeconds != null;
+}
+
 function prepareBrowseList() {
   const raw = getBrowseList();
   let list = raw.filter(
     (p) =>
-      browseRowPassesStatus(p) &&
+      (isCompareMode() || browseRowPassesStatus(p)) &&
       browseRowPassesMatchOnly(p) &&
-      browseRowPassesSearch(p)
+      browseRowPassesSearch(p) &&
+      browseRowPassesCompare(p)
   );
   list = sortBrowseList(list);
   return { list, rawLen: raw.length };
@@ -254,6 +278,7 @@ function filterSignature() {
 
 async function saveFiltersToDb() {
   const res = await fetch(apiUrl("api/filters"), {
+    ...fetchOpts,
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -265,12 +290,99 @@ async function saveFiltersToDb() {
 }
 
 async function loadState() {
-  const res = await fetch(apiUrl("api/state"));
+  let url = "api/state";
+  if (browseCompareUserId) {
+    url += `?compareUserId=${encodeURIComponent(browseCompareUserId)}`;
+  }
+  const res = await fetch(apiUrl(url), fetchOpts);
+  if (res.status === 401) {
+    window.location.href = apiUrl("api/auth/login");
+    throw new Error("Sign in required");
+  }
   if (!res.ok) throw new Error(await res.text());
   state = await res.json();
   includeTags = parseFilterValue(state.include);
   excludeTags = parseFilterValue(state.exclude);
+  if (state.auth?.user) currentUser = state.auth.user;
+  populateCompareUserSelect();
   return state;
+}
+
+function populateCompareUserSelect() {
+  const sel = $("browse-compare-user");
+  if (!sel) return;
+  const keep = browseCompareUserId;
+  sel.innerHTML = '<option value="">—</option>';
+  const users = state?.users || [];
+  for (const u of users) {
+    const o = document.createElement("option");
+    o.value = String(u.id);
+    o.textContent = u.displayName || `User ${u.id}`;
+    sel.appendChild(o);
+  }
+  if ([...sel.options].some((o) => o.value === keep)) sel.value = keep;
+}
+
+function renderAuthChrome() {
+  const login = $("btn-login");
+  const logout = $("btn-logout");
+  const label = $("auth-user");
+  if (!login || !logout || !label) return;
+
+  login.href = apiUrl("api/auth/login");
+
+  if (currentUser) {
+    login.hidden = true;
+    logout.hidden = false;
+    label.hidden = false;
+    label.textContent = currentUser.displayName || currentUser.email || "Signed in";
+  } else {
+    login.hidden = false;
+    logout.hidden = true;
+    label.hidden = true;
+  }
+}
+
+async function initAuth() {
+  const cfgRes = await fetch(apiUrl("api/auth/config"), fetchOpts);
+  if (cfgRes.ok) authConfig = await cfgRes.json();
+
+  const meRes = await fetch(apiUrl("api/auth/me"), fetchOpts);
+  if (meRes.ok) {
+    currentUser = await meRes.json();
+  } else if (authConfig.authRequired) {
+    window.location.href = apiUrl("api/auth/login");
+    throw new Error("Sign in required");
+  }
+  renderAuthChrome();
+}
+
+function loadBrowseCompareFromStorage() {
+  try {
+    const v = sessionStorage.getItem(STORAGE_BROWSE_COMPARE);
+    browseCompareUserId = v && /^\d+$/.test(v) ? v : "";
+  } catch {
+    browseCompareUserId = "";
+  }
+}
+
+function persistBrowseCompare() {
+  try {
+    if (browseCompareUserId) {
+      sessionStorage.setItem(STORAGE_BROWSE_COMPARE, browseCompareUserId);
+    } else {
+      sessionStorage.removeItem(STORAGE_BROWSE_COMPARE);
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+function compareUserDisplayName() {
+  const sel = $("browse-compare-user");
+  if (!sel || !browseCompareUserId) return "them";
+  const opt = sel.selectedOptions[0];
+  return opt?.textContent || "them";
 }
 
 function fillConstraintSelect(constraints) {
@@ -573,6 +685,17 @@ function renderBrowse() {
   const matchWrap = $("browse-match-wrap");
   if (matchWrap) matchWrap.hidden = scopeMode !== "all";
 
+  const comparing = isCompareMode();
+  const thCompare = $("browse-th-compare");
+  const thFocus = $("browse-th-focus");
+  if (thCompare) {
+    thCompare.hidden = !comparing;
+    thCompare.textContent = comparing
+      ? `${compareUserDisplayName()}'s time`
+      : "Their time";
+  }
+  if (thFocus) thFocus.hidden = comparing;
+
   syncBrowseControlsFromState();
 
   const { list, rawLen } = prepareBrowseList();
@@ -601,28 +724,39 @@ function renderBrowse() {
       tr.className = "row-outside-filter";
       tr.title = "Does not match current include / exclude filters";
     }
+    const compareCell = comparing
+      ? `<td class="num">${escapeHtml(p.compareTimeFormatted || "")}</td>`
+      : "";
+    const focusCell = comparing
+      ? ""
+      : `<td><button type="button" class="btn ghost btn-focus" data-n="${p.number}">Focus</button></td>`;
     tr.innerHTML = `
       <td class="num">${p.number}</td>
       <td>${escapeHtml(p.title)}</td>
       <td>${escapeHtml(p.constraints)}</td>
       <td>${escapeHtml(puzzleStatusLabel(p))}</td>
       <td class="num">${p.timeFormatted || ""}</td>
+      ${compareCell}
       <td>${escapeHtml(p.videoUsedLabel || "")}</td>
-      <td><button type="button" class="btn ghost btn-focus" data-n="${p.number}">Focus</button></td>
+      ${focusCell}
     `;
     tbody.appendChild(tr);
   }
-  tbody.querySelectorAll(".btn-focus").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      focusPuzzle(parseInt(btn.dataset.n, 10));
+  if (!comparing) {
+    tbody.querySelectorAll(".btn-focus").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        focusPuzzle(parseInt(btn.dataset.n, 10));
+      });
     });
-  });
+  }
 
   renderBrowsePager(total, pageCount);
 
   const note = $("browse-note");
   if (total === 0) {
-    if (rawLen === 0) {
+    if (comparing) {
+      note.textContent = `No puzzles with times for both you and ${compareUserDisplayName()}.`;
+    } else if (rawLen === 0) {
       note.textContent =
         scopeMode === "filtered"
           ? "No puzzles match the current filters."
@@ -671,6 +805,7 @@ async function focusPuzzle(num) {
 
 async function putProgress(num, body) {
   const res = await fetch(apiUrl(`api/progress/${num}`), {
+    ...fetchOpts,
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -718,7 +853,7 @@ async function refreshAll() {
 async function onRefreshSheet() {
   $("btn-refresh").disabled = true;
   try {
-    const res = await fetch(apiUrl("api/refresh"), { method: "POST" });
+    const res = await fetch(apiUrl("api/refresh"), { ...fetchOpts, method: "POST" });
     if (!res.ok) {
       const j = await res.json().catch(() => ({}));
       throw new Error(j.error || "Refresh failed");
@@ -865,6 +1000,7 @@ $("btn-import").addEventListener("click", async () => {
   setImportMsg("Importing…", false);
   try {
     const res = await fetch(apiUrl("api/import-from-url"), {
+      ...fetchOpts,
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -922,11 +1058,36 @@ $("browse-search").addEventListener("input", () => {
   renderBrowse();
 });
 
+$("browse-compare-user")?.addEventListener("change", async () => {
+  const v = $("browse-compare-user").value;
+  browseCompareUserId = v && /^\d+$/.test(v) ? v : "";
+  if (isCompareMode()) browseStatusFilter = "all";
+  browsePage = 0;
+  persistBrowseCompare();
+  try {
+    await refreshAll();
+  } catch (e) {
+    setMsg(String(e.message || e), true);
+  }
+});
+
+$("btn-logout")?.addEventListener("click", async () => {
+  try {
+    await fetch(apiUrl("api/auth/logout"), { ...fetchOpts, method: "POST" });
+    window.location.href = apiUrl("api/auth/login");
+  } catch (e) {
+    setMsg(String(e.message || e), true);
+  }
+});
+
 loadScopeFromStorage();
 loadBrowsePrefsFromStorage();
+loadBrowseCompareFromStorage();
 syncBrowseControlsFromState();
 renderChipLists();
-refreshAll().catch((e) => {
-  $("next-title").textContent = "Failed to load";
-  setMsg(String(e.message || e), true);
-});
+initAuth()
+  .then(() => refreshAll())
+  .catch((e) => {
+    $("next-title").textContent = "Failed to load";
+    setMsg(String(e.message || e), true);
+  });
