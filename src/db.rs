@@ -143,6 +143,11 @@ async fn migrate_users_and_progress(pool: &SqlitePool) -> anyhow::Result<()> {
         tracing::info!("migrated progress table to per-user schema");
     }
 
+    // Global filter rows in app_settings are obsolete once user_settings exists.
+    sqlx::query("DELETE FROM app_settings WHERE key IN ('filters_include', 'filters_exclude')")
+        .execute(pool)
+        .await?;
+
     Ok(())
 }
 
@@ -243,6 +248,9 @@ pub async fn claim_legacy_data(pool: &SqlitePool, user_id: i64) -> anyhow::Resul
             .execute(&mut *tx)
             .await?;
         }
+        sqlx::query("DELETE FROM app_settings WHERE key IN ('filters_include', 'filters_exclude')")
+            .execute(&mut *tx)
+            .await?;
     }
     tx.commit().await?;
     tracing::info!(user_id, rows = unclaimed, "claimed legacy progress for first user");
@@ -448,30 +456,6 @@ pub async fn load_filter_settings(pool: &SqlitePool, user_id: i64) -> anyhow::Re
             _ => {}
         }
     }
-    if include.is_empty() && exclude.is_empty() {
-        return load_filter_settings_legacy(pool).await;
-    }
-    Ok((include, exclude))
-}
-
-async fn load_filter_settings_legacy(pool: &SqlitePool) -> anyhow::Result<(String, String)> {
-    let rows = sqlx::query("SELECT key, value FROM app_settings WHERE key IN (?, ?)")
-        .bind("filters_include")
-        .bind("filters_exclude")
-        .fetch_all(pool)
-        .await?;
-
-    let mut include = String::new();
-    let mut exclude = String::new();
-    for row in rows {
-        let key: String = row.try_get("key")?;
-        let value: String = row.try_get("value")?;
-        match key.as_str() {
-            "filters_include" => include = value,
-            "filters_exclude" => exclude = value,
-            _ => {}
-        }
-    }
     Ok((include, exclude))
 }
 
@@ -498,6 +482,9 @@ pub async fn save_filter_settings(
         .execute(&mut *tx)
         .await?;
     }
+    sqlx::query("DELETE FROM app_settings WHERE key IN ('filters_include', 'filters_exclude')")
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(())
 }
