@@ -325,20 +325,17 @@ function populateCompareUserSelect() {
 
 function renderAuthChrome() {
   const login = $("btn-login");
-  const logout = $("btn-logout");
   const label = $("auth-user");
-  if (!login || !logout || !label) return;
+  if (!login || !label) return;
 
   login.href = apiUrl("api/auth/login");
 
   if (currentUser) {
     login.hidden = true;
-    logout.hidden = false;
     label.hidden = false;
     label.textContent = currentUser.displayName || currentUser.email || "Signed in";
   } else {
     login.hidden = false;
-    logout.hidden = true;
     label.hidden = true;
   }
 }
@@ -1074,15 +1071,6 @@ $("browse-compare-user")?.addEventListener("change", async () => {
   persistBrowseCompare();
   try {
     await refreshAll();
-  } catch (e) {
-    setMsg(String(e.message || e), true);
-  }
-});
-
-$("btn-logout")?.addEventListener("click", async () => {
-  try {
-    await fetch(apiUrl("api/auth/logout"), { ...fetchOpts, method: "POST" });
-    window.location.href = apiUrl("api/auth/login");
   } catch (e) {
     setMsg(String(e.message || e), true);
   }

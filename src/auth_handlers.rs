@@ -106,12 +106,14 @@ pub async fn api_auth_callback(
     Ok(res)
 }
 
-pub async fn api_auth_logout(headers: HeaderMap) -> Response {
-    let secure = is_secure_request(&headers);
+pub async fn api_auth_logout(_headers: HeaderMap) -> Response {
     let mut res = (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
-    let c = clear_session_cookie(secure);
-    res.headers_mut()
-        .append(axum::http::header::SET_COOKIE, c.to_string().parse().unwrap());
+    // Clear Secure and non-Secure variants (proto detection can differ between login and logout).
+    for use_secure in [true, false] {
+        let c = clear_session_cookie(use_secure);
+        res.headers_mut()
+            .append(axum::http::header::SET_COOKIE, c.to_string().parse().unwrap());
+    }
     res
 }
 
