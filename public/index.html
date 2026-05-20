@@ -2,7 +2,10 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
     <title>Sudoku Adventure Tracker</title>
     <link rel="stylesheet" href="/styles.css" />
   </head>
@@ -12,7 +15,6 @@
       <div class="top-actions">
         <span id="auth-user" class="auth-user muted" hidden></span>
         <a id="btn-login" class="btn ghost" href="/api/auth/login" hidden>Sign in</a>
-        <button type="button" id="btn-logout" class="btn ghost" hidden>Sign out</button>
         <button type="button" id="btn-refresh" class="btn ghost">Refresh</button>
         <span id="sync-status" class="muted"></span>
       </div>
@@ -64,7 +66,7 @@
           <button type="button" id="btn-solved" class="btn primary">Solved</button>
           <button type="button" id="btn-skip" class="btn ghost">Skip</button>
           <button type="button" id="btn-active" class="btn ghost">Active</button>
-          <button type="button" id="btn-clear-time" class="btn ghost">Clear time</button>
+          <button type="button" id="btn-reset" class="btn ghost">Reset</button>
         </div>
         <p id="next-msg" class="msg" role="status"></p>
       </section>
@@ -247,6 +249,6 @@
       </details>
     </main>
 
-    <script src="/app.js?v=6" type="module"></script>
+    <script src="/app.js?v=12" type="module"></script>
   </body>
 </html>

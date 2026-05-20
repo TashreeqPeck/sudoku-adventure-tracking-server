@@ -325,20 +325,17 @@ function populateCompareUserSelect() {
 
 function renderAuthChrome() {
   const login = $("btn-login");
-  const logout = $("btn-logout");
   const label = $("auth-user");
-  if (!login || !logout || !label) return;
+  if (!login || !label) return;
 
   login.href = apiUrl("api/auth/login");
 
   if (currentUser) {
     login.hidden = true;
-    logout.hidden = false;
     label.hidden = false;
     label.textContent = currentUser.displayName || currentUser.email || "Signed in";
   } else {
     login.hidden = false;
-    logout.hidden = true;
     label.hidden = true;
   }
 }
@@ -724,20 +721,23 @@ function renderBrowse() {
       tr.className = "row-outside-filter";
       tr.title = "Does not match current include / exclude filters";
     }
+    const compareLabel = comparing
+      ? `${compareUserDisplayName()}'s time`
+      : "Their time";
     const compareCell = comparing
-      ? `<td class="num">${escapeHtml(p.compareTimeFormatted || "")}</td>`
+      ? `<td class="num" data-label="${escapeHtml(compareLabel)}">${escapeHtml(p.compareTimeFormatted || "")}</td>`
       : "";
     const focusCell = comparing
       ? ""
-      : `<td><button type="button" class="btn ghost btn-focus" data-n="${p.number}">Focus</button></td>`;
+      : `<td class="browse-action-cell"><button type="button" class="btn ghost btn-focus" data-n="${p.number}">Focus</button></td>`;
     tr.innerHTML = `
-      <td class="num">${p.number}</td>
-      <td>${escapeHtml(p.title)}</td>
-      <td>${escapeHtml(p.constraints)}</td>
-      <td>${escapeHtml(puzzleStatusLabel(p))}</td>
-      <td class="num">${p.timeFormatted || ""}</td>
+      <td class="num" data-label="#">${p.number}</td>
+      <td data-label="Title">${escapeHtml(p.title)}</td>
+      <td data-label="Constraints">${escapeHtml(p.constraints)}</td>
+      <td data-label="Status">${escapeHtml(puzzleStatusLabel(p))}</td>
+      <td class="num" data-label="Time">${p.timeFormatted || ""}</td>
       ${compareCell}
-      <td>${escapeHtml(p.videoUsedLabel || "")}</td>
+      <td data-label="Video">${escapeHtml(p.videoUsedLabel || "")}</td>
       ${focusCell}
     `;
     tbody.appendChild(tr);
@@ -965,12 +965,17 @@ $("btn-active").addEventListener("click", async () => {
   }
 });
 
-$("btn-clear-time").addEventListener("click", async () => {
+$("btn-reset").addEventListener("click", async () => {
   if (!currentNext) return;
   try {
-    await putProgress(currentNext.number, { clearTime: true });
+    await putProgress(currentNext.number, {
+      clearStatus: true,
+      clearTime: true,
+      videoUsed: null,
+    });
     setTimeInputs(null);
-    setMsg("Time cleared.");
+    syncVideoRadios(null);
+    setMsg("Reset.");
     await refreshAll();
   } catch (e) {
     setMsg(String(e.message || e), true);
@@ -1066,15 +1071,6 @@ $("browse-compare-user")?.addEventListener("change", async () => {
   persistBrowseCompare();
   try {
     await refreshAll();
-  } catch (e) {
-    setMsg(String(e.message || e), true);
-  }
-});
-
-$("btn-logout")?.addEventListener("click", async () => {
-  try {
-    await fetch(apiUrl("api/auth/logout"), { ...fetchOpts, method: "POST" });
-    window.location.href = apiUrl("api/auth/login");
   } catch (e) {
     setMsg(String(e.message || e), true);
   }
