@@ -146,6 +146,110 @@ async fn migrate_users_and_progress(pool: &SqlitePool) -> anyhow::Result<()> {
     Ok(())
 }
 
+async fn find_user_id_by_oidc_sub(pool: &SqlitePool, oidc_sub: &str) -> anyhow::Result<Option<i64>> {
+    sqlx::query_scalar("SELECT id FROM users WHERE oidc_sub = ?")
+        .bind(oidc_sub)
+        .fetch_optional(pool)
+        .await
+        .map_err(Into::into)
+}
+
+async fn find_user_id_by_email(pool: &SqlitePool, email: &str) -> anyhow::Result<Option<i64>> {
+    sqlx::query_scalar(
+        r#"SELECT id FROM users
+        WHERE email IS NOT NULL AND LOWER(email) = LOWER(?)
+        ORDER BY (SELECT COUNT(*) FROM progress p WHERE p.user_id = users.id) DESC, id ASC
+        LIMIT 1"#,
+    )
+    .bind(email)
+    .fetch_optional(pool)
+    .await
+    .map_err(Into::into)
+}
+
+async fn update_user_login(
+    pool: &SqlitePool,
+    user_id: i64,
+    oidc_sub: Option<&str>,
+    email: Option<&str>,
+    display_name: &str,
+    now: &str,
+) -> anyhow::Result<()> {
+    if let Some(sub) = oidc_sub {
+        sqlx::query(
+            r#"UPDATE users SET oidc_sub = ?, email = ?, display_name = ?, last_login_at = ? WHERE id = ?"#,
+        )
+        .bind(sub)
+        .bind(email)
+        .bind(display_name)
+        .bind(now)
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    } else {
+        sqlx::query(
+            r#"UPDATE users SET email = ?, display_name = ?, last_login_at = ? WHERE id = ?"#,
+        )
+        .bind(email)
+        .bind(display_name)
+        .bind(now)
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
+}
+
+async fn merge_duplicate_user_into(
+    pool: &SqlitePool,
+    keep_id: i64,
+    duplicate_id: i64,
+) -> anyhow::Result<()> {
+    if keep_id == duplicate_id {
+        return Ok(());
+    }
+
+    let mut tx = pool.begin().await?;
+
+    sqlx::query(
+        r#"INSERT INTO progress (user_id, puzzle_number, solved, skipped, video_used, time_seconds, updated_at)
+        SELECT ?, puzzle_number, solved, skipped, video_used, time_seconds, updated_at
+        FROM progress WHERE user_id = ?
+        ON CONFLICT(user_id, puzzle_number) DO NOTHING"#,
+    )
+    .bind(keep_id)
+    .bind(duplicate_id)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO user_settings (user_id, key, value, updated_at)
+        SELECT ?, key, value, updated_at FROM user_settings WHERE user_id = ?
+        ON CONFLICT(user_id, key) DO NOTHING"#,
+    )
+    .bind(keep_id)
+    .bind(duplicate_id)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query("DELETE FROM progress WHERE user_id = ?")
+        .bind(duplicate_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM user_settings WHERE user_id = ?")
+        .bind(duplicate_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM users WHERE id = ?")
+        .bind(duplicate_id)
+        .execute(&mut *tx)
+        .await?;
+
+    tx.commit().await?;
+    tracing::info!(keep_id, duplicate_id, "merged duplicate OIDC user into email-matched account");
+    Ok(())
+}
+
 pub async fn upsert_user_from_oidc(
     pool: &SqlitePool,
     oidc_sub: &str,
@@ -158,37 +262,52 @@ pub async fn upsert_user_from_oidc(
         .or(email)
         .unwrap_or(oidc_sub);
 
-    let existing: Option<(i64, String, Option<String>)> = sqlx::query_as(
-        "SELECT id, display_name, email FROM users WHERE oidc_sub = ?",
-    )
-    .bind(oidc_sub)
-    .fetch_optional(pool)
-    .await?;
+    let by_sub = find_user_id_by_oidc_sub(pool, oidc_sub).await?;
+    let by_email = match email.filter(|s| !s.is_empty()) {
+        Some(e) => find_user_id_by_email(pool, e).await?,
+        None => None,
+    };
 
-    let id = if let Some((id, _, _)) = existing {
-        sqlx::query(
-            r#"UPDATE users SET email = ?, display_name = ?, last_login_at = ? WHERE id = ?"#,
-        )
-        .bind(email)
-        .bind(name)
-        .bind(&now)
-        .bind(id)
-        .execute(pool)
-        .await?;
-        id
-    } else {
-        sqlx::query_scalar(
-            r#"INSERT INTO users (oidc_sub, email, display_name, created_at, last_login_at)
-            VALUES (?, ?, ?, ?, ?)
-            RETURNING id"#,
-        )
-        .bind(oidc_sub)
-        .bind(email)
-        .bind(name)
-        .bind(&now)
-        .bind(&now)
-        .fetch_one(pool)
-        .await?
+    let id = match (by_sub, by_email) {
+        (Some(sub_id), Some(email_id)) if sub_id != email_id => {
+            merge_duplicate_user_into(pool, email_id, sub_id).await?;
+            update_user_login(pool, email_id, Some(oidc_sub), email, name, &now).await?;
+            tracing::info!(
+                user_id = email_id,
+                oidc_sub,
+                email,
+                "re-linked OIDC subject to existing user matched by email"
+            );
+            email_id
+        }
+        (Some(user_id), _) => {
+            update_user_login(pool, user_id, None, email, name, &now).await?;
+            user_id
+        }
+        (None, Some(user_id)) => {
+            update_user_login(pool, user_id, Some(oidc_sub), email, name, &now).await?;
+            tracing::info!(
+                user_id,
+                oidc_sub,
+                email,
+                "re-linked OIDC subject to existing user matched by email"
+            );
+            user_id
+        }
+        (None, None) => {
+            sqlx::query_scalar(
+                r#"INSERT INTO users (oidc_sub, email, display_name, created_at, last_login_at)
+                VALUES (?, ?, ?, ?, ?)
+                RETURNING id"#,
+            )
+            .bind(oidc_sub)
+            .bind(email)
+            .bind(name)
+            .bind(&now)
+            .bind(&now)
+            .fetch_one(pool)
+            .await?
+        }
     };
 
     Ok(UserRecord {
